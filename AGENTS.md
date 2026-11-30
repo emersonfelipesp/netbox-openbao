@@ -565,7 +565,7 @@ that last one broke credential creation against every real server while 200+
 tests stayed green (#17). A fake only fails in ways its author already thought
 of. Run against a real server before believing a green suite.
 
-The Gitea pull-request workflow runs static checks and 118 affected DB-backed
+The Gitea pull-request workflow runs static checks and 121 affected DB-backed
 tests. The selection covers automation, concurrency, key identity, registry,
 the plugin-root overview, API filters, and scanner scope. It runs on the non-root, credentials-free
 `ci-untrusted-python312` runner for `develop` and `main`. It asserts the exact

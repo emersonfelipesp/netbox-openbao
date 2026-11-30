@@ -211,7 +211,11 @@ cluster. Do not deliberately diverge the two connections; later engine
 lifecycle work will complete the consolidation.
 
 Keep `tls_verify` enabled. For an internal CA, set `ca_cert_path` to its bundle
-instead of disabling verification. Broker clusters support the same reviewed
+instead of disabling verification. The path must be readable by the NetBox
+service user and its RQ workers (for example `/etc/netbox-openbao/ca.crt`,
+mode `0644`); a bundle inside a root-only directory fails verification exactly
+like an untrusted certificate. Releases before this fix ignored `ca_cert_path`
+for credential traffic and verified against the public trust store. Broker clusters support the same reviewed
 administration workspaces when their mTLS instance enables all six
 administration families and advertises contract version `1` with the pinned
 registry digest. Missing, stale, malformed, or incomplete contracts fail closed;

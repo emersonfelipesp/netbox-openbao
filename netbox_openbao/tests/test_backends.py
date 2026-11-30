@@ -337,6 +337,42 @@ class BackendContractTest(TestCase):
                 self.assertIsInstance(backend_class(engine), SecretBackend)
 
 
+class SessionTrustTest(TestCase):
+    """
+    The engine's CA bundle must survive hvac's session handling.
+
+    hvac's Adapter replaces its `verify` argument with `session.verify` when a
+    session is supplied, so the effective value on the built client is the
+    oracle here, not the argument the backend passes in.
+    """
+
+    def tearDown(self):
+        from netbox_openbao.backends import openbao as module
+
+        with module._sessions_lock:
+            for session in module._sessions.values():
+                session.close()
+            module._sessions.clear()
+
+    def _effective(self, slug, tls_verify, ca_cert_path):
+        engine = SecretEngine(
+            name=slug, slug=slug, api_url=f'https://{slug}.invalid:8200',
+            tls_verify=tls_verify, ca_cert_path=ca_cert_path,
+        )
+        backend = OpenBaoBackend(engine)
+        return backend._get_session().verify, backend._build_client().adapter._kwargs['verify']
+
+    def test_private_ca_bundle_is_used_for_verification(self):
+        bundle = '/etc/ssl/private-ca/openbao.pem'
+        self.assertEqual(self._effective('ca', True, bundle), (bundle, bundle))
+
+    def test_disabled_verification_stays_disabled(self):
+        self.assertEqual(self._effective('off', False, ''), (False, False))
+
+    def test_default_trust_store_without_ca_bundle(self):
+        self.assertEqual(self._effective('default', True, ''), (True, True))
+
+
 class ConfigurationTest(TestCase):
 
     def test_kv_v1_engine_rejects_version_specific_operations(self):

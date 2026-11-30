@@ -125,6 +125,14 @@ class OpenBaoBackend(SecretBackend):
                 import requests
 
                 session = requests.Session()
+                # hvac's Adapter replaces its own `verify` argument with
+                # `session.verify` whenever a session is supplied and that
+                # value is truthy. A fresh Session defaults to True, which
+                # would silently discard `ca_cert_path` and verify a private
+                # CA against the public trust store. Bind the engine's trust
+                # setting to the session itself; the cache key above already
+                # separates sessions by `tls_verify` and `ca_cert_path`.
+                session.verify = self.engine.ca_cert_path or self.engine.tls_verify
                 if certificate_identity is not None:
                     cert = self._required_material('client_cert', 'Certificate')
                     private_key = self._required_material('client_key', 'Certificate')

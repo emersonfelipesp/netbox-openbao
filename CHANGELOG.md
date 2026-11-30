@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Engines with an HTTPS `api_url` and a private `ca_cert_path` now verify
+  OpenBao with that CA bundle. The backend passes its own `requests` session to
+  hvac, and hvac replaced the CA path with the session's default `verify=True`,
+  so every call failed with `CERTIFICATE_VERIFY_FAILED` and the engine health
+  check reported "unreachable". The session now carries the engine's trust
+  setting.
+
 ## 0.2.4 - 2026-11-27
 
 - Expose the effective credential assignment object types through the read-only
