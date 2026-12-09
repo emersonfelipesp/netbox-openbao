@@ -86,6 +86,32 @@ clears the memo at the start and in a `finally` block, because an RQ worker is
 long-lived and does not pass through HTTP middleware. Without these lifecycle
 boundaries, a worker thread would retain the first settings snapshot it read.
 
+### Lost job schedules
+
+NetBox schedules the plugin's five system jobs when the `rqworker` process
+starts. NetBox keeps one job record per schedule in PostgreSQL and the entry
+that runs it in Redis. If Redis loses the entry, the record stays `scheduled`
+and NetBox schedules nothing more, because it finds the record and does not
+look in Redis. Typical causes are a Redis flush, a Redis restart without
+persistence, and a worker that was killed during a run.
+
+The plugin checks each of its job records against the queue at every worker
+start:
+
+- A record with a runnable queue entry is kept.
+- A record without one is closed as `failed`. Its error text states that the
+  queue entry no longer exists. The worker log has an `ERROR` line for it.
+- NetBox then creates the new schedule.
+- If Redis cannot be read, the plugin changes nothing and logs a warning.
+
+A `failed` record with that error text in **Operations → Jobs** means that the
+task queue lost data. Recovery is automatic, but find the cause: the queue is
+not durable. The check runs only at worker start, so restart the worker to
+recover immediately after a known Redis data loss.
+
+This protects the plugin's own jobs only. Other system jobs, NetBox
+housekeeping included, have the same weakness.
+
 ### From the CLI
 
 The singleton action avoids discovering a database ID first:

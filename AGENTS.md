@@ -186,7 +186,13 @@ what 4.5/4.6-era plugin documentation says — do not "correct" them back:
 3. `'reveal'` is a legal action name: `RESERVED_ACTIONS = ('view', 'add',
    'change', 'delete')`.
 4. **Background jobs** use the `@system_job(interval_minutes)` decorator from
-   `netbox.jobs`.
+   `netbox.jobs`. Every system job class must list `SelfHealingScheduleMixin`
+   **before** `JobRunner`. NetBox's `enqueue_once()` keeps a `core.Job` row in
+   an enqueued state without a check that its RQ entry exists, so a schedule
+   that Redis lost never returns. This stopped all five OpenBao jobs in
+   production for two months. The mixin retires such a row as `failed` at
+   worker start and NetBox then creates the new schedule.
+   `SystemJobRegistrationTest` fails if a job omits the mixin.
 5. **Detail views are declarative.** `netbox.ui` — `layout.SimpleLayout`
    plus `panels` and `attrs` — replaces hand-written detail templates. Use
    `ui/panels.py`, not new templates. Present in 4.6 too; the only attribute
@@ -572,7 +578,7 @@ that last one broke credential creation against every real server while 200+
 tests stayed green (#17). A fake only fails in ways its author already thought
 of. Run against a real server before believing a green suite.
 
-The Gitea pull-request workflow runs static checks and 134 affected DB-backed
+The Gitea pull-request workflow runs static checks and 142 affected DB-backed
 tests. The selection covers automation, concurrency, key identity, registry,
 the plugin-root overview, API filters, and scanner scope. It runs on the non-root, credentials-free
 `ci-untrusted-python312` runner for `develop` and `main`. It asserts the exact

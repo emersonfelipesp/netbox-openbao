@@ -15,9 +15,18 @@ import logging
 from datetime import timedelta
 from functools import wraps
 
+import django_rq
+from core.choices import JobStatusChoices
 from django.db.utils import DatabaseError
 from django.utils import timezone
-from netbox.jobs import JobRunner, system_job
+from netbox.constants import ADVISORY_LOCK_KEYS
+
+# `advisory_lock` comes from NetBox, not from its package: the package changed
+# between NetBox releases, and the plugin must use the lock that NetBox uses.
+from netbox.jobs import JobRunner, advisory_lock, system_job
+from redis.exceptions import RedisError
+from rq.job import JobStatus
+from utilities.rqworker import get_queue_for_model
 
 from .backends import get_backend
 from .backends.exceptions import OpenBaoError
@@ -33,6 +42,20 @@ __all__ = (
     'EngineHealthJob',
     'ExpiryScanJob',
     'RotationDueJob',
+    'SelfHealingScheduleMixin',
+)
+
+# RQ states in which a queue entry will never run its function again.
+_DEAD_QUEUE_STATES = frozenset({
+    JobStatus.FINISHED,
+    JobStatus.FAILED,
+    JobStatus.STOPPED,
+    JobStatus.CANCELED,
+})
+
+ORPHANED_SCHEDULE_ERROR = (
+    'The queue entry for this job no longer exists, so it could never run. '
+    'NetBox OpenBao retired this record at worker start and created a new schedule.'
 )
 
 
@@ -65,10 +88,70 @@ def _fresh_settings_per_run(run):
     return wrapped
 
 
+
+def _queue_entry_is_live(job):
+    """Return whether the RQ entry behind a `core.Job` row can still run."""
+    queue_name = job.queue_name or get_queue_for_model(
+        job.object_type.model if job.object_type else None
+    )
+    entry = django_rq.get_queue(queue_name).fetch_job(str(job.job_id))
+    if entry is None:
+        return False
+    return entry.get_status(refresh=True) not in _DEAD_QUEUE_STATES
+
+
+class SelfHealingScheduleMixin:
+    """
+    Recreate a schedule whose queue entry was lost.
+
+    NetBox schedules a system job at worker start through `enqueue_once()`,
+    which keeps an existing `core.Job` row in an enqueued state and schedules
+    nothing more. It does not check that the RQ entry behind the row exists.
+    When Redis loses the entry, the row stays `scheduled` and every later
+    worker start skips the job: it never runs again and nothing reports it.
+
+    This mixin checks each enqueued row against the queue first. A row without
+    a runnable entry is terminated as `failed`, which keeps it as evidence, and
+    NetBox then creates the new schedule.
+    """
+
+    @classmethod
+    def retire_orphaned_schedules(cls, instance=None):
+        """Terminate enqueued rows of this job that have no runnable queue entry."""
+        retired = 0
+        enqueued = cls.get_jobs(instance).filter(
+            status__in=JobStatusChoices.ENQUEUED_STATE_CHOICES
+        )
+        for job in enqueued:
+            try:
+                if _queue_entry_is_live(job):
+                    continue
+            except RedisError as exc:
+                # Without a queue answer there is no proof of loss. Keep the row.
+                logger.warning(f'Could not check the queue entry of {cls.name} (job #{job.pk}): {exc}')
+                continue
+            logger.error(
+                f'{cls.name}: job #{job.pk} ({job.status}, scheduled for {job.scheduled}) has no '
+                f'runnable queue entry. Retiring it and creating a new schedule.'
+            )
+            job.terminate(status=JobStatusChoices.STATUS_FAILED, error=ORPHANED_SCHEDULE_ERROR)
+            retired += 1
+        return retired
+
+    @classmethod
+    def enqueue_once(cls, instance=None, schedule_at=None, interval=None, *args, **kwargs):
+        # NetBox takes the same lock inside its own `enqueue_once()`. Holding it
+        # here as well stops a second worker from judging a row that the first
+        # worker created but has not yet handed to the queue.
+        with advisory_lock(ADVISORY_LOCK_KEYS['job-schedules']):
+            cls.retire_orphaned_schedules(instance)
+            return super().enqueue_once(instance, schedule_at, interval, *args, **kwargs)
+
+
 # `system_job` requires a plain int and reads it at import time. Database values
 # therefore take effect when each worker imports these declarations.
 @system_job(interval=_static_job_interval('engine_health_interval', 5))
-class EngineHealthJob(JobRunner):
+class EngineHealthJob(SelfHealingScheduleMixin, JobRunner):
     """Probe every engine's `sys/health` and record the observed status."""
 
     class Meta:
@@ -92,7 +175,7 @@ class EngineHealthJob(JobRunner):
 
 
 @system_job(interval=_static_job_interval('expiry_scan_interval', 1440))
-class ExpiryScanJob(JobRunner):
+class ExpiryScanJob(SelfHealingScheduleMixin, JobRunner):
     """
     Flag credentials at or past their validity window.
 
@@ -143,7 +226,7 @@ class ExpiryScanJob(JobRunner):
 
 
 @system_job(interval=_static_job_interval('credential_verify_interval', 1440))
-class CredentialVerifyJob(JobRunner):
+class CredentialVerifyJob(SelfHealingScheduleMixin, JobRunner):
     """
     Confirm every credential's path still resolves, and refresh `kv_version`.
 
@@ -189,7 +272,7 @@ class CredentialVerifyJob(JobRunner):
 
 
 @system_job(interval=_static_job_interval('rotation_due_interval', 1440))
-class RotationDueJob(JobRunner):
+class RotationDueJob(SelfHealingScheduleMixin, JobRunner):
     """Report credentials past their configured rotation interval."""
 
     class Meta:
@@ -216,7 +299,7 @@ class RotationDueJob(JobRunner):
 
 
 @system_job(interval=_static_job_interval('access_log_prune_interval', 10080))
-class AccessLogPruneJob(JobRunner):
+class AccessLogPruneJob(SelfHealingScheduleMixin, JobRunner):
     """Enforce the configured audit retention window."""
 
     class Meta:

@@ -210,8 +210,9 @@ case "${NETBOX_CI_TEST_SCOPE:-full}" in
       netbox_openbao.tests.test_backends.SessionTrustTest
       netbox_openbao.tests.test_views.CredentialPanelVisibilityTest
       netbox_openbao.tests.test_views.UIRevealThrottleTest
+      netbox_openbao.tests.test_jobs
     )
-    EXPECTED_TEST_COUNT=134
+    EXPECTED_TEST_COUNT=142
     ;;
   *)
     echo 'Unsupported NETBOX_CI_TEST_SCOPE value' >&2

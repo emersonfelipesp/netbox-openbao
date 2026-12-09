@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A system job whose queue entry was lost now returns at the next worker
+  start. NetBox keeps a job record in the `scheduled`, `pending`, or `running`
+  state and schedules nothing more, without a check that the entry behind the
+  record exists in Redis. After a Redis flush, a Redis restart without
+  persistence, or a worker that was killed during a run, the five OpenBao jobs
+  (engine health, credential verification, expiry scan, rotation due scan, and
+  access log pruning) never ran again and nothing reported it. The plugin now
+  checks each such record against the queue when the worker starts. A record
+  without a runnable entry is closed as `failed` with an explanatory error,
+  an `ERROR` line is logged, and NetBox creates the new schedule.
+
 ## 0.2.6 - 2026-12-09
 
 ### Fixed
