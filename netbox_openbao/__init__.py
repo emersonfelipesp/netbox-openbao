@@ -11,7 +11,7 @@ than that ciphertext.
 
 from netbox.plugins import PluginConfig
 
-__version__ = '0.2.6rc1'
+__version__ = '0.2.6'
 
 
 class NetBoxOpenBaoConfig(PluginConfig):
