@@ -131,7 +131,15 @@ Constraints work too. A permission with `{"policy__slug": "lab"}` yields a
   fast a leaked token can drain the store.
 
 The **UI** reveal is POST-only, so a secret is never fetched by a bookmark, a
-browser prefetch, a link scanner, or a history replay.
+browser prefetch, a link scanner, or a history replay. It applies the same
+`reveal_rate_limit` as the REST actions, and the two surfaces share one per-user
+budget, so a caller cannot double the rate by alternating between them. A
+refused UI reveal returns `429` with `Retry-After`, reads nothing from OpenBao,
+and is recorded in the access log as a failed `reveal`.
+
+The credential page shows the Reveal panel only to a user who holds
+`reveal_credential` on that credential. Hiding the panel is a convenience. The
+permission is enforced again by the view on every request.
 
 ## 5. No GraphQL surface at all
 

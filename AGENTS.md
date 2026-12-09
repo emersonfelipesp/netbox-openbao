@@ -191,6 +191,13 @@ what 4.5/4.6-era plugin documentation says — do not "correct" them back:
    plus `panels` and `attrs` — replaces hand-written detail templates. Use
    `ui/panels.py`, not new templates. Present in 4.6 too; the only attribute
    this plugin uses that 4.6 lacks is `ArrayAttr`, shimmed in `compat.py`.
+   **`Panel.should_render(context)` receives the return value of the panel's
+   own `get_context()`, not the page template context.** A key that
+   `get_extra_context()` adds to the page is not there unless `get_context()`
+   copies it. The Reveal and Staged rotation panels read `can_reveal` and
+   `can_rotate` from the wrong dictionary and were hidden from every user in
+   0.2.5 and earlier. `CredentialPanelVisibilityTest` renders the page for
+   this reason: a test that only posts to a view cannot see a missing panel.
 6. The **version gate compares `RELEASE.version`**, which is `"4.7.0"` on
    `4.7.0-beta2` (the `beta2` designation is a separate field), so the current
    beta remains within the declared `4.7.0`–`4.7.99` range.
@@ -565,7 +572,7 @@ that last one broke credential creation against every real server while 200+
 tests stayed green (#17). A fake only fails in ways its author already thought
 of. Run against a real server before believing a green suite.
 
-The Gitea pull-request workflow runs static checks and 121 affected DB-backed
+The Gitea pull-request workflow runs static checks and 134 affected DB-backed
 tests. The selection covers automation, concurrency, key identity, registry,
 the plugin-root overview, API filters, and scanner scope. It runs on the non-root, credentials-free
 `ci-untrusted-python312` runner for `develop` and `main`. It asserts the exact

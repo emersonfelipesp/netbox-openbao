@@ -208,8 +208,10 @@ case "${NETBOX_CI_TEST_SCOPE:-full}" in
       netbox_openbao.tests.test_api.OpenBaoProcedureRunFilterAPITest
       netbox_openbao.tests.test_backends.BackendContractTest.test_the_scan_conservatively_includes_a_name_rebound_in_another_function
       netbox_openbao.tests.test_backends.SessionTrustTest
+      netbox_openbao.tests.test_views.CredentialPanelVisibilityTest
+      netbox_openbao.tests.test_views.UIRevealThrottleTest
     )
-    EXPECTED_TEST_COUNT=121
+    EXPECTED_TEST_COUNT=134
     ;;
   *)
     echo 'Unsupported NETBOX_CI_TEST_SCOPE value' >&2

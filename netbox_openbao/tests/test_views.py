@@ -8,6 +8,8 @@ tests of the other — this suite exists because an earlier revision reimplement
 `ObjectEditView.post()` and silently dropped `restrict_form_fields()` with it.
 """
 
+import re
+
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
@@ -342,6 +344,207 @@ class HTMXRevealTest(OpenBaoViewTestCase):
         source = get_template('netbox_openbao/partials/reveal_fragment.html').template.source
         for forbidden in ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval('):
             self.assertNotIn(forbidden, source, f'{forbidden} must not appear in the reveal fragment')
+
+
+class CredentialPanelVisibilityTest(OpenBaoViewTestCase):
+    """
+    The credential page must offer the reveal and rotation controls to the
+    users who hold the permission, and to no one else.
+
+    NetBox calls `Panel.should_render()` with the panel's own prepared context,
+    not with the page context that `get_extra_context()` fills. Both panels
+    once read their permission flag from a dictionary that never contained it,
+    so neither rendered for any user — and every other test in this module
+    passed, because each of them posts to the view directly and none renders
+    the page that carries the form.
+    """
+
+    REVEAL_FORM = b'id="reveal-panel"'
+
+    def detail_url(self):
+        return reverse('plugins:netbox_openbao:credential', kwargs={'pk': self.credential.pk})
+
+    def action_url(self, name):
+        return reverse(f'plugins:netbox_openbao:credential_{name}', kwargs={'pk': self.credential.pk}).encode()
+
+    def stage(self):
+        from netbox_openbao.services import stage_material
+        stage_material(self.credential, {'password': 'candidate'})
+        self.credential.refresh_from_db()
+
+    def test_reveal_panel_renders_for_a_user_with_reveal_permission(self):
+        self.add_permissions('netbox_openbao.view_credential', 'netbox_openbao.reveal_credential')
+        response = self.client.get(self.detail_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(self.REVEAL_FORM, response.content)
+        self.assertIn(self.action_url('reveal-partial'), response.content)
+        self.assertIn(self.action_url('reveal'), response.content)
+        # The page offers the control. It never carries the material.
+        self.assertNotIn(b'hunter2', response.content)
+
+    def test_reveal_panel_is_hidden_from_a_user_with_view_permission_only(self):
+        self.add_permissions('netbox_openbao.view_credential')
+        response = self.client.get(self.detail_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(self.REVEAL_FORM, response.content)
+        self.assertNotIn(self.action_url('reveal-partial'), response.content)
+
+    def test_reveal_panel_renders_for_a_superuser(self):
+        self.user.is_superuser = True
+        self.user.save()
+        response = self.client.get(self.detail_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(self.REVEAL_FORM, response.content)
+
+    def test_reveal_slot_swaps_refusal_fragments(self):
+        """
+        htmx discards a 4xx or 5xx response unless told otherwise. Each refusal
+        of the partial view is a rendered fragment with such a status, so the
+        page must opt those statuses in or a refused reveal shows nothing.
+
+        htmx raises `htmx:beforeSwap` on the swap target. The handler must
+        therefore be on the slot. On the form, which is a sibling of the slot,
+        it never runs — that placement was tried first and a browser showed an
+        empty slot for a 502.
+        """
+        self.add_permissions('netbox_openbao.view_credential', 'netbox_openbao.reveal_credential')
+        content = self.client.get(self.detail_url()).content.decode()
+
+        slot = re.search(r'<div id="reveal-slot"[^>]*>', content)
+        self.assertIsNotNone(slot, 'The reveal slot must be rendered with the panel.')
+        self.assertIn('hx-on::before-swap=', slot.group(0))
+        self.assertIn('[400, 403, 429, 502].includes(event.detail.xhr.status)', slot.group(0))
+        self.assertIn('hx-target="#reveal-slot"', content)
+
+    def test_rotation_panel_renders_for_a_user_with_rotate_permission(self):
+        self.stage()
+        self.add_permissions('netbox_openbao.view_credential', 'netbox_openbao.rotate_credential')
+        response = self.client.get(self.detail_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(self.action_url('promote'), response.content)
+        self.assertIn(self.action_url('discard'), response.content)
+        self.assertNotIn(b'candidate', response.content)
+
+    def test_rotation_panel_is_hidden_from_a_user_with_view_permission_only(self):
+        self.stage()
+        self.add_permissions('netbox_openbao.view_credential')
+        response = self.client.get(self.detail_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(self.action_url('promote'), response.content)
+        self.assertNotIn(self.action_url('discard'), response.content)
+
+    def test_rotation_panel_is_hidden_when_nothing_is_staged(self):
+        self.add_permissions('netbox_openbao.view_credential', 'netbox_openbao.rotate_credential')
+        response = self.client.get(self.detail_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(self.action_url('promote'), response.content)
+
+
+class UIRevealThrottleTest(OpenBaoViewTestCase):
+    """
+    `reveal_rate_limit` must bound reveals through the web UI too.
+
+    The limit was attached to the REST actions only. A browser session with
+    `reveal_credential` could then read credentials at any rate, which is the
+    drain the limit exists to slow down.
+    """
+
+    def setUp(self):
+        super().setUp()
+        from django.core.cache import cache
+
+        from netbox_openbao.models import OpenBaoSettings
+        cache.clear()
+        self.addCleanup(cache.clear)
+        OpenBaoSettings.objects.create(reveal_rate_limit='2/hour')
+        self.add_permissions('netbox_openbao.view_credential', 'netbox_openbao.reveal_credential')
+
+    def url(self, name):
+        return reverse(f'plugins:netbox_openbao:credential_{name}', kwargs={'pk': self.credential.pk})
+
+    def api_url(self):
+        return reverse('plugins-api:netbox_openbao-api:credential-reveal', kwargs={'pk': self.credential.pk})
+
+    def reads(self):
+        return CredentialAccessLog.objects.filter(action='reveal', success=True).count()
+
+    def test_partial_view_refuses_past_the_limit(self):
+        url = self.url('reveal-partial')
+        self.assertEqual(self.client.post(url, data={}).status_code, 200)
+        self.assertEqual(self.client.post(url, data={}).status_code, 200)
+
+        refused = self.client.post(url, data={'reason': 'CHG-9'})
+
+        self.assertEqual(refused.status_code, 429)
+        self.assertNotIn(b'hunter2', refused.content)
+        self.assertIn(b'Reveal rate limit reached', refused.content)
+        self.assertIn('no-store', refused['Cache-Control'])
+        self.assertGreaterEqual(int(refused['Retry-After']), 1)
+        # A fragment for the panel slot, not an error page.
+        self.assertNotIn(b'<html', refused.content.lower())
+
+    def test_refused_reveal_reads_nothing_and_is_audited(self):
+        url = self.url('reveal-partial')
+        self.client.post(url, data={})
+        self.client.post(url, data={})
+        self.assertEqual(self.reads(), 2)
+
+        self.client.post(url, data={'reason': 'CHG-9'})
+
+        self.assertEqual(self.reads(), 2)
+        entry = CredentialAccessLog.objects.filter(action='reveal', success=False).get()
+        self.assertEqual(entry.user, self.user)
+        self.assertEqual(entry.reason, 'CHG-9')
+        self.assertIn('rate limit', entry.message)
+
+    def test_full_page_view_refuses_past_the_limit(self):
+        url = self.url('reveal')
+        self.assertEqual(self.client.post(url, data={}).status_code, 200)
+        self.assertEqual(self.client.post(url, data={}).status_code, 200)
+
+        refused = self.client.post(url, data={}, follow=True)
+
+        self.assertRedirects(refused, reverse('plugins:netbox_openbao:credential', kwargs={'pk': self.credential.pk}))
+        self.assertNotIn(b'hunter2', refused.content)
+        self.assertIn(b'Reveal rate limit reached', refused.content)
+        self.assertEqual(self.reads(), 2)
+
+    def test_both_ui_views_share_one_budget(self):
+        self.assertEqual(self.client.post(self.url('reveal'), data={}).status_code, 200)
+        self.assertEqual(self.client.post(self.url('reveal-partial'), data={}).status_code, 200)
+
+        self.assertEqual(self.client.post(self.url('reveal-partial'), data={}).status_code, 429)
+
+    def test_ui_and_rest_api_share_one_budget(self):
+        """
+        One user, one budget. Separate budgets would let a caller double the
+        configured rate by alternating between the two surfaces.
+        """
+        self.assertEqual(self.client.post(self.url('reveal-partial'), data={}).status_code, 200)
+        self.assertEqual(self.client.post(self.api_url(), data={}).status_code, 200)
+
+        self.assertEqual(self.client.post(self.url('reveal-partial'), data={}).status_code, 429)
+        self.assertEqual(self.client.post(self.api_url(), data={}).status_code, 429)
+        self.assertEqual(self.reads(), 2)
+
+    def test_an_unauthorized_request_does_not_consume_the_budget(self):
+        from users.models import ObjectPermission
+        ObjectPermission.objects.filter(users=self.user).delete()
+        self.add_permissions('netbox_openbao.view_credential')
+        url = self.url('reveal-partial')
+        for _ in range(3):
+            self.assertNotEqual(self.client.post(url, data={}).status_code, 200)
+
+        self.add_permissions('netbox_openbao.reveal_credential')
+
+        self.assertEqual(self.client.post(url, data={}).status_code, 200)
+        self.assertFalse(CredentialAccessLog.objects.filter(action='reveal', success=False).exists())
 
 
 class CredentialListViewTest(OpenBaoViewTestCase):

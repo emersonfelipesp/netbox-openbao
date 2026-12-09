@@ -33,5 +33,11 @@
 
   {# HTMX swaps the material in here. With scripting disabled the form falls  #}
   {# back to its plain action attribute and the full-page view instead.       #}
-  <div id="reveal-slot"></div>
+  {# htmx does not swap a 4xx or 5xx response by default. The refusals of the #}
+  {# partial view (reason required, policy group gate, rate limit, OpenBao    #}
+  {# unreachable) are rendered fragments with those statuses, so they must be #}
+  {# swapped, or a refused reveal shows nothing at all. htmx raises this      #}
+  {# event on the swap target, so the handler is on the slot, not the form.   #}
+  <div id="reveal-slot"
+       hx-on::before-swap="if ([400, 403, 429, 502].includes(event.detail.xhr.status)) { event.detail.shouldSwap = true; event.detail.isError = false; }"></div>
 {% endblock panel_content %}

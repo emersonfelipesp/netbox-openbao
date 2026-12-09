@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The credential page now shows the **Reveal** panel to users who hold
+  `reveal_credential` on the credential, and the **Staged rotation** panel to
+  users who hold `rotate_credential` while a version is staged. NetBox calls
+  `Panel.should_render()` with the panel's own prepared context, and neither
+  panel copied its permission flag into that context, so both panels were
+  hidden from every user, superusers included. The REST reveal endpoint was
+  not affected.
+- A refused reveal is now visible on the credential page. htmx discards a 4xx
+  or 5xx response by default, so the messages for a missing reason, a policy
+  group refusal, and an unreachable OpenBao were rendered and then dropped.
+
+### Security
+
+- `reveal_rate_limit` now applies to reveals through the web UI. The limit was
+  attached to the REST actions only. The UI and the REST API share one per-user
+  budget. A refused UI reveal reads nothing from OpenBao, is recorded in the
+  access log as a failed `reveal`, and returns HTTP 429 with `Retry-After`.
+
 ## 0.2.5 - 2026-12-07
 
 ### Fixed

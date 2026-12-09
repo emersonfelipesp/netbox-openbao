@@ -8,6 +8,7 @@ Requiring a POST means a reveal is always a deliberate act, and it keeps the
 credential out of the URL bar and the referrer header.
 """
 
+import math
 import time
 from datetime import timedelta
 
@@ -36,8 +37,9 @@ from . import filtersets, forms, tables
 from .administration import get_administration_backend, record_capability_observation
 from .administration.audit import AdministrationAuditError, log_administration
 from .administration.cluster import collect_cluster_state
+from .api.throttling import RevealRateThrottle
 from .backends.exceptions import BackendConfigurationError, OpenBaoAuthError, OpenBaoError
-from .choices import AuthMethodChoices, BackendChoices, CredentialStatusChoices
+from .choices import AccessActionChoices, AuthMethodChoices, BackendChoices, CredentialStatusChoices
 from .conf import assignable_model_labels
 from .material_transactions import material_transaction
 from .models import (
@@ -58,7 +60,7 @@ from .models.auth import AUTH_MATERIAL_FIELDS
 from .models.settings import STATIC_INTERVAL_SETTINGS
 from .quickadd import quick_add_ssh
 from .rpc import dispatch_openbao_procedure
-from .services import discard_staged, promote_staged, reveal_material
+from .services import discard_staged, log_access, promote_staged, reveal_material
 from .ui import panels as openbao_panels
 
 __all__ = (
@@ -862,6 +864,21 @@ class CredentialBulkDeleteView(generic.BulkDeleteView):
     table = tables.CredentialTable
 
 
+class RevealThrottled(Exception):
+    """A web UI reveal was refused by `reveal_rate_limit`."""
+
+    def __init__(self, wait=None):
+        # DRF returns `None` when it cannot compute the delay.
+        self.wait = max(1, math.ceil(wait)) if wait else None
+        super().__init__(self.message)
+
+    @property
+    def message(self):
+        if self.wait is None:
+            return _('Reveal rate limit reached. Try again later.')
+        return _('Reveal rate limit reached. Try again in {seconds} seconds.').format(seconds=self.wait)
+
+
 class _RevealBase(ObjectPermissionRequiredMixin, View):
     """
     Shared authorization and resolution for both reveal surfaces.
@@ -884,10 +901,33 @@ class _RevealBase(ObjectPermissionRequiredMixin, View):
     def resolve(self, request, pk):
         """Return `(credential, secret_data, ttl)`, or raise."""
         credential = get_object_or_404(self.queryset.restrict(request.user, 'reveal'), pk=pk)
+        self.throttle(request, credential)
         data, ttl = reveal_material(
             credential, request.user, request=request, reason=request.POST.get('reason', ''),
         )
         return credential, data, ttl
+
+    def throttle(self, request, credential):
+        """
+        Apply `reveal_rate_limit` to a web UI reveal.
+
+        The same throttle class as the REST reveal actions, so its scope and
+        cache key are the same and one user has one budget across both
+        surfaces. A limit that only the API applied would be a limit that a
+        browser session does not have.
+
+        Runs after authorization, so an unauthorized request cannot consume
+        the budget of anyone, and before the OpenBao read, so a refused request
+        reads nothing.
+        """
+        throttle = RevealRateThrottle()
+        if throttle.allow_request(request, self):
+            return
+        log_access(
+            credential, request.user, AccessActionChoices.ACTION_REVEAL, success=False,
+            reason=request.POST.get('reason', ''), message='Reveal rate limit reached.', request=request,
+        )
+        raise RevealThrottled(throttle.wait())
 
     @staticmethod
     def unstorable(response):
@@ -923,6 +963,9 @@ class CredentialRevealView(_RevealBase):
             return redirect(reverse('plugins:netbox_openbao:credential', args=[pk]))
         except DjangoValidationError as exc:
             messages.error(request, '; '.join(exc.messages))
+            return redirect(reverse('plugins:netbox_openbao:credential', args=[pk]))
+        except RevealThrottled as exc:
+            messages.error(request, exc.message)
             return redirect(reverse('plugins:netbox_openbao:credential', args=[pk]))
 
         return self.unstorable(render(request, self.template_name, {
@@ -964,6 +1007,13 @@ class CredentialRevealPartialView(_RevealBase):
             return self.unstorable(render(request, self.error_template_name, {
                 'message': '; '.join(exc.messages),
             }, status=400))
+        except RevealThrottled as exc:
+            response = self.unstorable(render(request, self.error_template_name, {
+                'message': exc.message,
+            }, status=429))
+            if exc.wait is not None:
+                response['Retry-After'] = str(exc.wait)
+            return response
 
         return self.unstorable(render(request, self.template_name, {
             'object': credential,

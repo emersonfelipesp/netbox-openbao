@@ -338,10 +338,14 @@ class CredentialRevealPanel(panels.Panel):
         return bool(context.get('can_reveal'))
 
     def get_context(self, context):
+        # NetBox calls `should_render()` with the dictionary returned here, not
+        # with the page template context. `can_reveal` must be copied across,
+        # or the panel is hidden from every user, superusers included.
         return {
             **super().get_context(context),
             'object': context['object'],
             'require_reason': context['object'].policy.require_reason,
+            'can_reveal': bool(context.get('can_reveal')),
         }
 
 
@@ -362,7 +366,13 @@ class CredentialRotationPanel(panels.Panel):
         return bool(obj is not None and obj.has_staged_version and context.get('can_rotate'))
 
     def get_context(self, context):
-        return {**super().get_context(context), 'object': context['object']}
+        # See `CredentialRevealPanel.get_context()`: the flag `should_render()`
+        # reads must be part of the prepared context.
+        return {
+            **super().get_context(context),
+            'object': context['object'],
+            'can_rotate': bool(context.get('can_rotate')),
+        }
 
 
 class CredentialTypeSchemaPanel(panels.ObjectAttributesPanel):
